@@ -1,181 +1,109 @@
-# Adaptive Climate Control System (Arduino Uno, PID + Auto-Tune)
+# Adaptive Climate Control on Arduino Uno (PID + Relay Auto-Tune)
 
-A closed-loop temperature and humidity control system built on an
-Arduino Uno Rev3. It combines a **PID temperature controller** (with
-derivative filtering and anti-windup), a **relay-feedback auto-tuner**
-(Åström–Hägglund method) that identifies the plant and computes new
-PID gains automatically, and a **hysteresis humidity controller** —
-giving the project two distinct, deliberately-contrasted control
-strategies to discuss in a report or defense.
+A temperature and humidity controller for a small greenhouse enclosure, written for an Arduino Uno (ATmega328P). Temperature is regulated by a PID loop that drives a heater through PWM; the PID gains can be found automatically with a relay-feedback auto-tuner. Humidity uses a simpler hysteresis (on/off) controller.
 
 ## Background
 
-In 2018–2019, as my undergraduate final project (B.S. Electrical
-Engineering, Control Systems concentration), I designed, simulated in
-Proteus, and **physically implemented** a closed-loop discrete PID
-temperature control system on an Arduino Uno (ATmega328P) to regulate
-greenhouse temperature.
+My undergraduate final project in electrical engineering was a discrete PID temperature controller for a greenhouse on an Arduino Uno. I simulated it in Proteus and then built and tested it in hardware.
 
-This repository is a **more advanced, independent extension** of that
-original project, built more recently to explore adaptive control
-techniques beyond the original scope — relay-feedback auto-tuning,
-anti-windup, derivative filtering, and a second, contrasting humidity
-control strategy. It is **not** the original 2018–2019 codebase.
+This repository is a later extension of that project, written to go further than the original: relay-feedback auto-tuning, anti-windup, a filtered derivative, fault handling and a second control loop for humidity. It is new code, not the original project code.
 
-| | Original Greenhouse Project (2018–2019) | This Repository |
+| | Original project | This repository |
 |---|---|---|
-| Status | Physically built and implemented | Software-verified only (see below) |
-| Hardware | Arduino Uno (ATmega328P) | Arduino Uno (ATmega328P), untested |
-| Control approach | Closed-loop discrete PID | PID + auto-tuning + anti-windup |
-| Scope | Temperature only | Temperature (adaptive) + humidity (hysteresis) |
+| Status | Built and tested in hardware | Compiles; not yet bench-tested |
+| Board | Arduino Uno (ATmega328P) | Arduino Uno (ATmega328P) |
+| Control | Discrete PID | PID with auto-tuning and anti-windup |
+| Scope | Temperature | Temperature (PID) and humidity (hysteresis) |
 
-## Verification status
+## Status
 
-Verified: this sketch was compiled end-to-end against the real
-Arduino AVR core (1.8.6), the Adafruit DHT and Unified Sensor
-libraries, and the LiquidCrystal_I2C library, using `avr-gcc`/`avr-g++`
-directly (no simulation). It linked with **zero errors** and fits in
-**59% of flash (19,160 / 32,256 B)** and **37% of SRAM (765 / 2,048
-B)** on an ATmega328P. What compiling cannot catch — wiring mistakes,
-a mis-addressed I2C LCD, sensor timing quirks on real hardware — still
-needs a bench test with the actual parts; do that before you trust it
-unattended.
+The sketch compiles and links for the ATmega328P against the Arduino AVR core and the Adafruit DHT, Adafruit Unified Sensor and LiquidCrystal_I2C libraries. It uses about 59% of flash (19,160 of 32,256 bytes) and 37% of SRAM (765 of 2,048 bytes). A GitHub Actions workflow re-checks the build on every push.
 
-## 1. Why this is a control-engineering project, not just a sensor logger
+I have not yet run this version on hardware. Wiring, the LCD's I2C address and the DHT22's timing still need a bench test.
 
-| Concept | Where it appears |
+## What the code does
+
+| Feature | Where it is |
 |---|---|
-| Feedback control | PID loop regulating temperature via PWM heater |
-| Actuator saturation & anti-windup | Clamped back-calculation in `computePID()` |
-| Derivative kick avoidance | Derivative computed on measurement, not on error |
-| Noise handling | Low-pass filter on the derivative term |
-| System identification | Relay-feedback auto-tune estimates ultimate gain `Ku` and ultimate period `Pu` |
-| Controller design rule | Ziegler–Nichols "no-overshoot" tuning from `Ku`, `Pu` |
-| Alternate control strategy | Hysteresis (bang-bang) control for humidity, for comparison against PID |
-| Persistence / embedded systems | EEPROM storage of gains and setpoints across power cycles |
-| Fault tolerance | Sensor-timeout detection with safe-state shutdown and alarm |
+| PID temperature loop driving the heater by PWM | `computePID()`, `applyTemperatureControl()` |
+| Anti-windup: the integral stops growing while the output is saturated | `computePID()` |
+| Derivative taken on the measurement, so a setpoint change does not cause a kick | `computePID()` |
+| Low-pass filter on the derivative to reduce sensor noise | `computePID()`, `DERIV_FILTER_ALPHA` |
+| Relay-feedback auto-tune: estimates the ultimate gain Ku and period Pu | `runAutoTuneStep()`, `finishAutoTune()` |
+| Gains from the Ziegler–Nichols "no overshoot" rule (Kp = 0.2 Ku, Ti = Pu/2, Td = Pu/3) | `finishAutoTune()` |
+| Hysteresis control for humidity, for comparison with PID | `applyHumidityControl()` |
+| Gains and setpoints saved in EEPROM across power cycles | `saveSettingsToEEPROM()`, `loadSettingsFromEEPROM()` |
+| Sensor timeout: outputs switch off and an alarm sounds | `safeShutdownOutputs()`, `handleAlarms()` |
 
-This mix is what makes it "big enough" for a bachelor's final project:
-you're not just reading a sensor, you're identifying a plant,
-designing a controller for it, handling its non-idealities (windup,
-noise, actuator limits), and validating it with data.
+### How the auto-tuner works
 
-## 2. Hardware
+During auto-tune the PID is replaced by an on/off relay around the setpoint: the heater goes to a high level below the setpoint and a low level above it, with a 0.3 °C band to avoid switching on noise. This produces a steady oscillation. From it the code measures the period Pu and the oscillation half-amplitude a. With relay half-amplitude d, the relay behaves approximately like a gain of 4d / (πa), which estimates Ku. I chose the "no overshoot" rule because the heater can only add heat, so overshoot is slow to recover.
 
-| Component | Arduino Uno Pin | Notes |
+## Hardware
+
+| Component | Uno pin | Notes |
 |---|---|---|
-| DHT22 (AM2302) data | D2 | Add a 10 kΩ pull-up between DATA and VCC if your breakout doesn't have one |
-| Heater (via MOSFET/SSR) | D9 (PWM) | Never drive a resistive heater straight from an Uno pin — use a logic-level MOSFET or solid-state relay rated for your heater's current |
-| Cooling fan | D10 (PWM) | Small 5V/12V fan through a transistor/MOSFET |
-| Humidifier relay | D6 | Active-LOW relay module |
-| Dehumidifier / exhaust fan relay | D7 | Active-LOW relay module |
-| Status LED | D13 (onboard) | Solid = OK, slow blink = auto-tuning, fast blink = sensor fault |
+| DHT22 data | D2 | 10 kΩ pull-up to VCC if the breakout has none |
+| Heater (through MOSFET or SSR) | D9 (PWM) | Never drive a heater directly from a pin |
+| Cooling fan | D10 (PWM) | Through a transistor or MOSFET |
+| Humidifier relay | D6 | Active LOW |
+| Dehumidifier / exhaust relay | D7 | Active LOW |
+| Status LED | D13 | Solid: OK. Slow blink: auto-tuning. Fast blink: sensor fault |
 | Buzzer | D8 | Sounds on sensor fault |
-| 16x2 I2C LCD | A4 (SDA), A5 (SCL) | Default address `0x27` — some backpacks use `0x3F`; run an I2C scanner sketch if the display stays blank |
+| 16x2 I2C LCD | A4 (SDA), A5 (SCL) | Address 0x27 by default; some modules use 0x3F |
 
-**Power note:** heaters, fans, and relays should be powered from an
-appropriately-rated external supply, not the Uno's 5V regulator.
-Share ground between the Uno and the external supply.
+Heater, fan and relays need their own supply with a ground shared with the Uno. More detail is in `docs/wiring.md`.
 
-## 3. Repository layout
+## Repository layout
 
 ```
-ClimateControlPID/
-  ClimateControlPID.ino   # main sketch — upload this
-tools/
-  serial_logger.py        # logs the CSV stream to a file and live-plots it
-docs/
-  wiring.md               # wiring notes / breadboard guidance
-.github/workflows/
-  compile.yml             # CI: verifies the sketch still compiles on every push
-LICENSE
-README.md
+ClimateControlPID/ClimateControlPID.ino   main sketch
+tools/serial_logger.py                    logs the CSV stream and plots it live
+docs/wiring.md                            wiring notes
+.github/workflows/compile.yml             build check on every push
 ```
 
-## 4. Building / uploading
+## Build and upload
 
-1. Install the [Arduino IDE](https://www.arduino.cc/en/software) (or
-   `arduino-cli`).
-2. Install libraries via Library Manager: **DHT sensor library**
-   (Adafruit), **Adafruit Unified Sensor**, **LiquidCrystal_I2C**
-   (by John Rickman / Frank de Brabander build — either fork works).
-3. Open `ClimateControlPID/ClimateControlPID.ino`, select **Board:
-   Arduino Uno**, select the correct port, and click Upload.
-4. Open the Serial Monitor at **9600 baud**. Type `HELP` for the
-   command list.
+1. Install the Arduino IDE or `arduino-cli`.
+2. Install the libraries: DHT sensor library (Adafruit), Adafruit Unified Sensor, LiquidCrystal_I2C.
+3. Open `ClimateControlPID/ClimateControlPID.ino`, select Arduino Uno and the port, and upload.
+4. Open the Serial Monitor at 9600 baud and type `HELP`.
 
-## 5. Serial command console
+## Serial commands
 
 ```
-STATUS              show current readings and outputs
-SET T <val>         set temperature setpoint (°C)
-SET H <val>         set humidity setpoint (%RH)
-SET KP <val>        manually set proportional gain
-SET KI <val>        manually set integral gain
-SET KD <val>        manually set derivative gain
-AUTOTUNE            run the relay-feedback auto-tuner
-LOG ON / LOG OFF    toggle CSV telemetry on the serial port
-SAVE                persist current setpoints/gains to EEPROM
+STATUS              current readings and outputs
+SET T <val>         temperature setpoint (°C)
+SET H <val>         humidity setpoint (%RH)
+SET KP <val>        proportional gain
+SET KI <val>        integral gain
+SET KD <val>        derivative gain
+AUTOTUNE            run the relay auto-tuner
+LOG ON / LOG OFF    CSV telemetry on the serial port
+SAVE                store setpoints and gains in EEPROM
 ```
 
-Telemetry (when logging is on) is CSV, one line every 2 s:
+With logging on, one CSV line is sent every 2 s:
 
 ```
 millis,tempC,humRH,setT,setH,Kp,Ki,Kd,heaterPWM,fan,humidifier,dehumid,fault
 ```
 
-## 6. Running the auto-tuner
+`tools/serial_logger.py` saves this stream to a file and plots temperature, setpoint and heater PWM.
 
-1. Set your target with `SET T 25` (or whatever setpoint you want the
-   final PID to hold).
-2. Type `AUTOTUNE`. The heater switches between 0 and a fixed PWM
-   level (relay feedback) until the temperature settles into a
-   sustained oscillation around the setpoint (needs ~6 cycles — for a
-   typical small enclosure this can take several minutes to an hour,
-   since it's thermal).
-3. When it finishes, it prints the estimated ultimate gain/period and
-   the new `Kp, Ki, Kd`, and saves them to EEPROM automatically.
-4. From then on, normal PID control resumes with the new gains. You
-   can always override with `SET KP/KI/KD` if you want to compare
-   against manual tuning in your report — that comparison (auto-tuned
-   vs. hand-tuned step response) is good material for a final project.
+## Planned bench tests
 
-## 7. Logging and plotting from a PC
+- Open-loop step response of the enclosure at a fixed heater PWM, to fit a first-order-plus-dead-time model
+- Auto-tune run: measured Ku and Pu and the resulting gains
+- Closed-loop step response with the tuned gains: rise time, overshoot, settling time
+- The same test with a deliberately high Ki, with and without anti-windup
 
-`tools/serial_logger.py` reads the CSV stream, saves it to a
-timestamped `.csv` file, and live-plots temperature vs. setpoint and
-the heater PWM — enough to produce a step-response plot for your
-report. See the script's header for usage.
+## Known limits
 
-## 8. Suggested report content (if this is going in a thesis/portfolio)
-
-- Block diagram of the closed loop (plant, sensor, controller, actuator)
-- Open-loop step response of the enclosure (heater at fixed PWM,
-  record temperature vs. time) to estimate a first-order-plus-dead-time
-  model
-- Auto-tune results (Ku, Pu) and the resulting gains
-- Closed-loop step response with the tuned PID: rise time, overshoot,
-  settling time
-- A run with intentionally poor gains (e.g., `SET KI` too high) to
-  show windup, then the same run with anti-windup enabled vs.
-  disabled (comment out the anti-windup block to compare) — this is a
-  classic, easy-to-explain demonstration for a defense.
-
-## 9. Known limitations / things to bench-test yourself
-
-- I compiled this against the real toolchain and libraries and it
-  links cleanly, but I have no physical board, sensor, or actuators to
-  run it on — validate wiring, the LCD I2C address, and actual sensor
-  timing on your bench before trusting it unattended.
-- The relay auto-tuner assumes the plant is slow enough that DHT22's
-  ~0.5 Hz read rate doesn't alias the oscillation; for a large,
-  slow-thermal enclosure this is fine, but for a fast/small setup you
-  may need a faster sensor (e.g., a thermistor + ADC) for tuning to
-  converge cleanly.
-- `AT_CYCLES_NEEDED = 6` and `AT_RELAY_AMPLITUDE = 80` are reasonable
-  defaults but plant-dependent — tune them for your enclosure size and
-  heater power.
+- The DHT22 reads at most about once every 2 seconds. That is fine for a slow thermal enclosure; a small, fast setup would need a faster sensor such as a thermistor on the ADC.
+- `AT_CYCLES_NEEDED = 6` and `AT_RELAY_AMPLITUDE = 80` depend on the enclosure and the heater and may need adjusting.
 
 ## License
 
-MIT — see `LICENSE`.
+MIT, see `LICENSE`.
